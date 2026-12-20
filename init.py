@@ -1,82 +1,85 @@
-import itertools, subprocess, signal, time, os
+import itertools, os, signal, subprocess, threading, time
+from gpiozero import DigitalInputDevice, OutputDevice
+
 
 #CONSTANTS
-CAM_PATH = "/dev/v4l/by-id/usb-...-video-index0"
-RECORDING_CMD = ["ffmpeg", "-nostdin", "-loglevel", "warning",
-       "-f", "v4l2", "-input_format", "mjpeg",
-       "-framerate", "230", "-video_size", "1920x1080", "-i", CAM_PATH,
-       "-c", "copy", "-f", "matroska", "/mnt/ssd/flight.mkv"]
+CAM_PATH = ""
+SSD = "/mnt/ssd"
+EM_PIN, TE_PIN, STATUS_PINS = 17, 27, {"power": 5, "rec": 6, "shake": 13, "final": 19, "error": 26}
+SHAKE_START, SHAKE_EVERY, END_T = 80, 20, 377      # seconds after TE (check these against the deck)
 
-# EM Driver
-EMDRIVER_PIN = 0
-
-# Indicator Lights
-INDICATOR_PIN = 0
-
-# Time Event 
-TE_PIN = 0
+# Electromagentic Driver
+em = OutputDevice(EM_PIN, initial_value=False)       # add an external pull-down too
+#Time Event
+te = DigitalInputDevice(TE_PIN, pull_up=False)
+#Indicators
+leds = {k: OutputDevice(p, initial_value=False) for k, p in STATUS_PINS.items()}
+run = itertools.count(1)
 
 #FUNCTIONS
-def indicatorLights():
-    # Shows which stage theyre in and any errors
-    ### 
-    # Power ON
-    # Recording
-    # Shaking
-    # Finalizing
-    # Errors
-    ###
+def show(state):
+    for k, d in leds.items():
+        d.value = (k == state) #Sets state to 1
+
+def start_recording():
+    n = next(run)
+    cmd = ["ffmpeg", "-nostdin", "-loglevel", "warning", "-f", "v4l2", "-input_format", "mjpeg",
+           "-framerate", "230", "-video_size", "1920x1080", "-i", CAM_PATH, "-c", "copy",
+           "-f", "segment", "-segment_time", "30", "-reset_timestamps", "1",
+           f"{SSD}/flight_r{n}_%04d.mkv"]
+    return subprocess.Popen(cmd, start_new_session=True,
+                            stderr=open(f"{SSD}/ffmpeg_r{n}.log", "ab"))
+
+def stop_recording(p):
+    p.send_signal(signal.SIGINT)
+    try: p.wait(timeout=5)
+    except subprocess.TimeoutExpired: p.kill()
+
+def read_accelerometer():
     return None
 
-def checkTE():
-    #Read that TE_PIN is on
-    return
+def accel_loop(stop, t0_holder):
+    with open(f"{SSD}/accel.csv", "a") as f:
+        last = time.monotonic()
+        while not stop.is_set():
+            sample = read_accelerometer()            # still need to finish this function
+            f.write(f"{time.monotonic():.4f},{sample}\n")
+            if time.monotonic() - last >= 1:
+                f.flush()
+                os.fsync(f.fileno())
+                last = time.monotonic()
+            time.sleep(0.001)
 
-def startRecording():
-    # new process group, so a Python crash doesn't take ffmpeg down with it
-    return subprocess.Popen(RECORDING_CMD, start_new_session=True,
-                            stderr=open("/mnt/ssd/ffmpeg.log", "ab"))
-
-def stopRecording(p): #Tries to interupt terminal, but forces it if something fails
-    p.send_signal(signal.SIGINT)        # lets ffmpeg finish the file cleanly
-    try:
-        p.wait(timeout=5)
-    except subprocess.TimeoutExpired:
-        p.kill() #Ends recording
-
-def pullDownTray(): #What causes the shaking sequence
-    return None
-
-def writeAccelerometerData(f):
-    #Line is what the accelerometer reads
-    line = "\n"
-    f.write(line)
-    f.flush()
-    os.fsync(f.fileno())
-
-#PRE-CHECK
-while not os.path.ismount("/mnt/ssd"): #Checks if NVMe is connected and can save data
+# ---- pre-check
+# Checks if NMVe is mounter/connected correctly
+show("power")
+t_end = time.monotonic() + 60
+while not os.path.ismount(SSD):
+    if time.monotonic() > t_end: 
+        show("error") 
+    else:
+        raise SystemExit("SSD not mounted")
     time.sleep(1)
 
-#EXPERIMENT CODE
-while not checkTE(TE_PIN):
-    time.sleep(1)
-
-internalClock = 0
-
-rec = startRecording()
-f = open("/accelerometer/data.csv")
-
+rec = start_recording(); 
+show("rec")
+stop = threading.Event()
+threading.Thread(target=accel_loop, args=(stop, None), daemon=True).start()
 try:
-    while True and internalClock <= 377:
-        writeAccelerometerData(f)
-        if rec.poll() is not None:      # ffmpeg died: restart into a new file
-            rec = startRecording()
-        if internalClock >= 80 and internalClock % 20 == 0: #Timing for shaking sequence
-            pullDownTray()
-        time.sleep(1)
-        internalClock += 1
+    te.wait_for_active()                              # blocks until TE goes high
+    t0 = time.monotonic()
+    next_shake = SHAKE_START
+    t_diff = time.monotonic() - t0
+    while t_diff <= END_T:
+        if rec.poll() is not None:                    # ffmpeg died: restart into new files
+            rec = start_recording()
+        if t_diff >= next_shake:
+            em.blink(on_time=0.3, off_time=0, n=1, background=True)
+            show("shake")
+            next_shake += SHAKE_EVERY
+        time.sleep(0.05)
+    show("final")
 finally:
-    stopRecording(rec)
-    ret = f.close() #chek ret if not -1, else closing failed
-#END OF EXPERIMENT
+    em.off()
+    stop.set() #Stops accelerometer_loop on line 44
+    stop_recording(rec)
