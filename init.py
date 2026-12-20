@@ -6,20 +6,20 @@ from gpiozero import DigitalInputDevice, OutputDevice
 CAM_PATH = ""
 SSD = "/mnt/ssd"
 EM_PIN, TE_PIN, STATUS_PINS = 17, 27, {"power": 5, "rec": 6, "shake": 13, "final": 19, "error": 26}
-SHAKE_START, SHAKE_EVERY, END_T = 80, 20, 377      # seconds after TE (check these against the deck)
+SHAKE_START, SHAKE_EVERY, END_T = 80, 20, 377 
 
 # Electromagentic Driver
 em = OutputDevice(EM_PIN, initial_value=False)       # add an external pull-down too
 #Time Event
 te = DigitalInputDevice(TE_PIN, pull_up=False)
 #Indicators
-leds = {k: OutputDevice(p, initial_value=False) for k, p in STATUS_PINS.items()}
+leds = {k: OutputDevice(p, initial_value=False) for k, p in STATUS_PINS.items()} # Dictionary of name with OutputDevice object
 run = itertools.count(1)
 
 #FUNCTIONS
 def show(state):
     for k, d in leds.items():
-        d.value = (k == state) #Sets state to 1
+        d.value = (k == state) # Turns LED on
 
 def start_recording():
     n = next(run)
