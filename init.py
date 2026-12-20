@@ -1,4 +1,4 @@
-import subprocess, signal, time, os
+import itertools, subprocess, signal, time, os
 
 #CONSTANTS
 CAM_PATH = "/dev/v4l/by-id/usb-...-video-index0"
@@ -48,34 +48,35 @@ def pullDownTray(): #What causes the shaking sequence
     return None
 
 def writeAccelerometerData(f):
+    #Line is what the accelerometer reads
+    line = "\n"
     f.write(line)
     f.flush()
     os.fsync(f.fileno())
 
 #PRE-CHECK
-os.path.ismount("/mnt/ssd") #Checks if NVMe is connected and can save data
+while not os.path.ismount("/mnt/ssd"): #Checks if NVMe is connected and can save data
+    time.sleep(1)
 
 #EXPERIMENT CODE
-TE_Activated = 0
-internalClock = 0
-while TE_Activated:
+while not checkTE(TE_PIN):
     time.sleep(1)
-    TE_Activated = checkTE(TE_PIN)
 
-rec = startRecording() #Start Recording
+internalClock = 0
+
+rec = startRecording()
 f = open("/accelerometer/data.csv")
 
 try:
     while True and internalClock <= 377:
-        time.sleep(1)
-        internalTime += 1
-        if internalClock >= 80 and internalClock % 20 == 0: #Timing for shaking sequence
-            pullDownTray()
-        # Write data to ssd (should automattically be done)
         writeAccelerometerData(f)
         if rec.poll() is not None:      # ffmpeg died: restart into a new file
             rec = startRecording()
+        if internalClock >= 80 and internalClock % 20 == 0: #Timing for shaking sequence
+            pullDownTray()
+        time.sleep(1)
+        internalClock += 1
 finally:
     stopRecording(rec)
-    ret = close(f) #chek ret if not -1, else closing failed
+    ret = f.close() #chek ret if not -1, else closing failed
 #END OF EXPERIMENT
