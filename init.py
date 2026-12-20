@@ -36,7 +36,8 @@ try:
         internalTime += 1
         if internalClock >= 80 and internalClock % 20 == 0: #Timing for shaking sequence
             pullDownTray()
-        # Write data to ssd
+        # Write data to ssd (should automattically be done)
+        
         if rec.poll() is not None:      # ffmpeg died: restart into a new file
             rec = startRecording()
 finally:
